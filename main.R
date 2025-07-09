@@ -3,7 +3,7 @@
 # ・cv_folds = 0 なら元スクリプトと同一結果を再現
 # ・cv_folds > 0 にするとローリング CV を実行（最終結果が数値ブレする可能性あり）
 # ・output_dir で出力先ディレクトリを指定可能
-# ・aggregate_to_weekly 関数で事前に週次集計を実行可能
+# ・is_weekly_data = True で週次データ、False で日次データで分析する
 #################################################################
 
 suppressPackageStartupMessages({
@@ -12,93 +12,6 @@ suppressPackageStartupMessages({
   library(zoo)
   library(grid)
 })
-
-#===============================================================
-# 週次集計用ヘルパー関数
-#===============================================================
-aggregate_to_weekly <- function(dat, target_col, date_col, covariate_cols, agg_func = "sum", week_start_day = 1) {
-  # 週の開始日を基準に週番号を計算
-  dat$week_start <- dat[[date_col]] - (as.numeric(format(dat[[date_col]], "%u")) - week_start_day) %% 7
-  
-  # 各週の日数をカウント
-  week_counts <- table(dat$week_start)
-  
-  # 7日未満の週を特定
-  incomplete_weeks <- names(week_counts)[week_counts < 7]
-  
-  # 不完全な週のデータを自動除外
-  if (length(incomplete_weeks) > 0) {
-    incomplete_weeks_date <- as.Date(incomplete_weeks)
-    dat_filtered <- dat[!dat$week_start %in% incomplete_weeks_date, ]
-    
-    sorted_incomplete <- sort(incomplete_weeks_date)
-    
-    message(sprintf("週次集計: 7日未満の不完全な週を %d週 自動除外しました", length(incomplete_weeks)))
-    for (i in seq_along(sorted_incomplete)) {
-      week <- sorted_incomplete[i]
-      days_in_week <- week_counts[as.character(week)]
-      missing_days <- 7 - days_in_week
-      
-      # 先端・末端の判定（最初の週は先端、最後の週は末端）
-      if (length(sorted_incomplete) == 1) {
-        position <- "先端または末端"
-      } else if (i == 1) {
-        position <- "先端"
-      } else if (i == length(sorted_incomplete)) {
-        position <- "末端"
-      } else {
-        position <- "中間"  # 通常発生しないはず
-      }
-      
-      message(sprintf("  除外された週: %s (%d日, %d日不足) [%s]", 
-                     week, days_in_week, missing_days, position))
-    }
-  } else {
-    dat_filtered <- dat
-    message("週次集計: 全ての週が7日間揃っています")
-  }
-  
-  # 集計関数の選択
-  agg_function <- switch(agg_func,
-                        "sum" = sum,
-                        "mean" = mean,
-                        "median" = median,
-                        sum)  # デフォルト
-  
-  # target_col の集計
-  weekly_target <- aggregate(dat_filtered[[target_col]], 
-                           by = list(week_start = dat_filtered$week_start), 
-                           FUN = agg_function, na.rm = TRUE)
-  
-  # 結果データフレーム初期化
-  weekly_dat <- data.frame(
-    date = weekly_target$week_start,
-    stringsAsFactors = FALSE
-  )
-  weekly_dat[[target_col]] <- weekly_target$x
-  
-  # 共変量の処理
-  if (!is.null(covariate_cols)) {
-    for (col in covariate_cols) {
-      if (is.numeric(dat_filtered[[col]])) {
-        # 数値列は平均値で集計
-        weekly_cov <- aggregate(dat_filtered[[col]], 
-                              by = list(week_start = dat_filtered$week_start), 
-                              FUN = agg_function, na.rm = TRUE)
-        weekly_dat[[col]] <- weekly_cov$x
-      }
-    }
-  }
-  
-  # 日付列の名前を調整
-  names(weekly_dat)[names(weekly_dat) == "date"] <- date_col
-  
-  message(sprintf("日次データ（%d行）を週次データ（%d行）に集計しました（集計関数: %s）", 
-                 nrow(dat), nrow(weekly_dat), agg_func))
-  message(sprintf("完全な週のみを使用: %d週", nrow(weekly_dat)))
-  
-  return(weekly_dat)
-}
 
 #===============================================================
 # メイン関数
@@ -118,14 +31,17 @@ run_causal_impact <- function(dat,
                               add_local_linear_trend = FALSE,# ローカルトレンド
                               cv_folds        = 0,        # 0=CV 無効 / 1 以上で rolling CV
                               output_dir      = NULL,     # 出力先ディレクトリ
-                              output_prefix   = NULL) {   # ファイル名プリフィックス
+                              output_prefix   = NULL      # ファイル名プリフィックス
+                              ) {  
   
   ##----------------- 0. 再現性 -----------------
   set.seed(seed)
   
   ##----------------- 1. Date 型統一 -----------------
-  if (!inherits(dat[[date_col]], "Date"))
+  if (!inherits(dat[[date_col]], "Date")) {
     dat[[date_col]] <- as.Date(dat[[date_col]])
+  }
+  dat <- dat[order(dat[[date_col]]), ]
   
   ##----------------- 2. 年周期フーリエ追加 -----------------
   if (consider_annual_component) {
@@ -154,7 +70,7 @@ run_causal_impact <- function(dat,
   ##----------------- 4. 内部ヘルパー（BSTS→Impact） -----------------
   fit_impact <- function(ci_data, post_resp) {
     ss <- list()
-    if (add_weekly)             ss <- AddSeasonal(ss, ci_data[, target_col], nseasons = 7)
+    if (add_weekly && !is_weekly_data) ss <- AddSeasonal(ss, ci_data[, target_col], nseasons = 7)
     if (add_local_level)        ss <- AddLocalLevel(ss, ci_data[, target_col])
     if (add_local_linear_trend) ss <- AddLocalLinearTrend(ss, ci_data[, target_col])
     
@@ -232,10 +148,10 @@ run_causal_impact <- function(dat,
     } else {
       base <- normalizePath(output_prefix, winslash = "/", mustWork = FALSE)
     }
-    
-    png_path     <- paste0(base, ".png")
-    summary_path <- paste0(base, "_ci_summary.txt")
-    csv_path     <- paste0(base, "_ci.csv")
+    date_freq <- if (is_weekly_data) "weekly" else "daily"
+    png_path     <- paste0(base, "_", date_freq, ".png")
+    summary_path <- paste0(base, "_", date_freq, "_ci_summary.txt")
+    csv_path     <- paste0(base, "_", date_freq, "_ci.csv")
 
     # ---- PNG 保存 ----
     png(filename = png_path, width = 10, height = 6, units = "in", res = 300)
@@ -269,7 +185,7 @@ run_causal_impact <- function(dat,
 #################################################################
 
 # --------- 1. データ読み込み & 前処理 ---------
-dat <- read.csv("test_240501-241226_250325.csv")
+dat <- read.csv("test_240501-241226_250325_daily.csv")
 dat <- dat[1:329, ]                       # 解析対象期間だけ使う
 dat$date <- as.Date(dat$date)             # 日付列を Date 型に
 dat$dummy_event <- ifelse(
@@ -277,50 +193,23 @@ dat$dummy_event <- ifelse(
     dat$date <= as.Date("2024-12-26"), 1, 0)
 
 # --------- 3. パラメータ設定 ---------
-pre_period  <- c("2024-05-01", "2025-03-03")
+pre_period  <- c("2024-05-01", "2025-03-03") # 週次集計データの場合は集計後の日付で指定する
 post_period <- c("2025-03-04", "2025-03-25")
 
-# --------- 4. 関数呼び出し（日次データのまま） ---------
-# impact_obj <- run_causal_impact(
-#   dat              = dat,
-#   target_col       = "cv",          # KPI 列
-#   date_col         = "date",
-#   covariate_cols   = c("dummy_event"),
-#   consider_annual_component = FALSE, # 年周期の成分を考慮するかどうかのフラグ
-#   is_weekly_data   = FALSE,         # 日次データとして処理
-#   pre_period       = pre_period,
-#   post_period      = post_period,
-#   cv_folds         = 0,              # (0 : 元スクリプトと同一, 1以上で, cvを行えるように追加実装)
-#   output_prefix    = "cv_daily",     # cv_daily.png / cv_daily_ci_summary.txt / cv_daily_ci.csv が出力
-#   output_dir = "tmp"                 # 結果出力を行うディレクトリ名. tmp/cv_daily.png等で出力
-# )
-
-# --------- 5. 関数呼び出し(週次修正　or 週次でーた) ---------
-# 日次データを週次に集計(元から週次データがある場合は不要)
-dat_weekly <- aggregate_to_weekly(
-  dat = dat,
-  target_col = "cv",
-  date_col = "date",
-  covariate_cols = c("dummy_event"),
-  agg_func = "sum",          # 週次集計関数（sum/mean/median）
-  week_start_day = 1         # 週の開始日（1=月曜日）
-)
-
-# 週次データで分析実行
-impact_obj_weekly <- run_causal_impact(
-  dat              = dat_weekly,
-  target_col       = "cv",          
+# --------- 4. 関数呼び出し ---------
+impact_obj <- run_causal_impact(
+  dat              = dat,
+  target_col       = "cv",          # KPI 列
   date_col         = "date",
   covariate_cols   = c("dummy_event"),
-  consider_annual_component = FALSE,
-  is_weekly_data   = TRUE,           # 週次データとして処理
+  consider_annual_component = FALSE, # 年周期の成分を考慮するかどうかのフラグ
+  is_weekly_data   = FALSE,         # (TRUE : 週次データ, FALSE : 日次データ)
   pre_period       = pre_period,
   post_period      = post_period,
-  cv_folds         = 0,
-  add_weekly       = FALSE,          # 週次データでは週次季節性は通常不要
-  output_prefix    = "cv_weekly",    # cv_weekly.png 等になる
-  output_dir       = "tmp"
+  cv_folds         = 0,              # (0 : 元スクリプトと同一, 1以上で, cvを行えるように追加実装)
+  output_prefix    = "cv",     # cv_daily.png / cv_daily_ci_summary.txt / cv_daily_ci.csv が出力
+  output_dir = "tmp"                 # 結果出力を行うディレクトリ名. tmp/cv_daily.png等で出力
 )
 
 # --------- 6. 結果確認 ---------
-summary(impact_obj_weekly) 
+summary(impact_obj) 
