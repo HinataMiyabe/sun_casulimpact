@@ -185,16 +185,16 @@ run_causal_impact <- function(dat,
 #################################################################
 
 # --------- 1. データ読み込み & 前処理 ---------
-dat <- read.csv("test_240501-241226_250325_daily.csv")
-dat <- dat[1:329, ]                       # 解析対象期間だけ使う
+dat <- read.csv("test_240501-241226_250325_weekly.csv")
+dat <- dat[1:46, ]                       # 解析対象期間だけ使う
 dat$date <- as.Date(dat$date)             # 日付列を Date 型に
 dat$dummy_event <- ifelse(
   dat$date >= as.Date("2024-11-22") &
     dat$date <= as.Date("2024-12-26"), 1, 0)
 
 # --------- 3. パラメータ設定 ---------
-pre_period  <- c("2024-05-01", "2025-03-03") # 週次集計データの場合は集計後の日付で指定する
-post_period <- c("2025-03-04", "2025-03-25")
+pre_period  <- c("2024-05-07", "2025-02-25") # 【週次集計データ場合の変更箇所】　週次集計後の週単位の日付で指定する
+post_period <- c("2025-03-04", "2025-03-18")
 
 # --------- 4. 関数呼び出し ---------
 impact_obj <- run_causal_impact(
@@ -203,7 +203,7 @@ impact_obj <- run_causal_impact(
   date_col         = "date",
   covariate_cols   = c("dummy_event"),
   consider_annual_component = FALSE, # 年周期の成分を考慮するかどうかのフラグ
-  is_weekly_data   = FALSE,         # (TRUE : 週次データ, FALSE : 日次データ)
+  is_weekly_data   = TRUE,         # 【週次集計データ場合の変更箇所】　(TRUE : 週次データ, FALSE : 日次データ)
   pre_period       = pre_period,
   post_period      = post_period,
   cv_folds         = 0,              # (0 : 元スクリプトと同一, 1以上で, cvを行えるように追加実装)
