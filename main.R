@@ -6,12 +6,25 @@
 # ・is_weekly_data = True で週次データ、False で日次データで分析する
 #################################################################
 
-suppressPackageStartupMessages({
+ suppressPackageStartupMessages({
   library(CausalImpact)
   library(bsts)
   library(zoo)
   library(grid)
 })
+
+# ===============================================================
+# 補助関数（MAPE計算：本番用）
+# ===============================================================
+calc_mape <- function(actual, pred) {
+  valid_idx <- !is.na(actual) & !is.na(pred) & (actual != 0)
+  if (any(valid_idx)) {
+    return(mean(abs((actual[valid_idx] - pred[valid_idx]) / actual[valid_idx])) * 100)
+  } else {
+    return(NA_real_)
+  }
+}
+
 
 #===============================================================
 # メイン関数
@@ -100,6 +113,7 @@ run_causal_impact <- function(dat,
     }
     
     rmse_vec <- numeric(cv_folds)
+    mape_vec <- numeric(cv_folds)
     
     for (i in seq_len(cv_folds)) {
       fold_train_end  <- pre_start + fold_size * fold_unit * i - fold_unit
@@ -120,7 +134,9 @@ run_causal_impact <- function(dat,
       pred   <- imp_fold$series[post_idx, "point.pred"]
       actual <- imp_fold$series[post_idx, "response"]
       rmse_vec[i] <- sqrt(mean((actual - pred)^2, na.rm = TRUE))
-      message(sprintf("  Fold %d RMSE: %.3f", i, rmse_vec[i]))
+      #追加
+      mape_vec[i] <- calc_mape(actual, pred)
+      message(sprintf("  Fold %d RMSE: %.3f, MAPE: %.3f", i, rmse_vec[i], mape_vec[i]))
     }
     message(sprintf("Mean CV RMSE: %.3f", mean(rmse_vec)))
     # NOTE: CV を回すと乱数消費が増えるため、最終モデルの推定値は
@@ -139,6 +155,18 @@ run_causal_impact <- function(dat,
   ci_full[index(ci_full) >= as.Date(post_period[1]), target_col] <- NA
   impact <- fit_impact(ci_full, post_resp_full)
   
+  #追加部分(全期間)
+  actual <- impact$series[, "response"]
+  pred   <- impact$series[, "point.pred"]
+  mape <- calc_mape(actual, pred)
+  message(sprintf("本番推定のMAPE: %.2f%%", mape))
+  
+  #（pre期間のみ）
+  pre_idx <- index(impact$series) >= as.Date(pre_period[1]) &
+    index(impact$series) <= as.Date(pre_period[2])
+  mape_pre <- calc_mape(actual[pre_idx], pred[pre_idx])
+  message(sprintf("MAPE (pre only): %.2f%%", mape_pre))
+  
   ##----------------- 7. 出力 -----------------
   if (!is.null(output_prefix)) {
     if (!is.null(output_dir)) {
@@ -152,7 +180,9 @@ run_causal_impact <- function(dat,
     png_path     <- paste0(base, "_", date_freq, ".png")
     summary_path <- paste0(base, "_", date_freq, "_ci_summary.txt")
     csv_path     <- paste0(base, "_", date_freq, "_ci.csv")
-
+    mape_path <- paste0(base, "_", date_freq, "_mape.txt")
+    
+    
     # ---- PNG 保存 ----
     png(filename = png_path, width = 10, height = 6, units = "in", res = 300)
     print(plot(impact))  # ← これで描画される（返り値チェックなし）
@@ -165,6 +195,7 @@ run_causal_impact <- function(dat,
     
     # ---- Summary 出力 ----
     capture.output(summary(impact), file = summary_path)
+    
     message("Saved summary to: ", normalizePath(summary_path, mustWork = TRUE))
     
     # ---- CSV 出力 ----
@@ -174,8 +205,18 @@ run_causal_impact <- function(dat,
       csv_path,
       row.names = FALSE
     )
-    message("Saved CSV to: ", normalizePath(csv_path, mustWork = TRUE))
   }
+  #追加
+  mape_lines <- c(
+    "==== MAPE (Actual vs Pred) ====",
+    sprintf("All periods: %s", if (is.na(mape)) "NA" else sprintf("%.2f%%", mape)),
+    sprintf("Pre period only (%s to %s): %s",
+            pre_period[1], pre_period[2],
+            if (is.na(mape_pre)) "NA" else sprintf("%.2f%%", mape_pre))
+  )
+  writeLines(mape_lines, con = mape_path)
+  message("Saved MAPE to: ", normalizePath(mape_path, mustWork = TRUE))
+    
   ##----------------- 8. 戻り値 -----------------
   invisible(impact)
 }
@@ -213,3 +254,6 @@ impact_obj <- run_causal_impact(
 
 # --------- 6. 結果確認 ---------
 summary(impact_obj) 
+
+
+
