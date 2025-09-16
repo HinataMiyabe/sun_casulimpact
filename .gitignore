@@ -1,2 +1,4 @@
 *.csv
 tmp/
+test_usecase/
+.DS_Store
